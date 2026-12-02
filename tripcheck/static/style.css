@@ -15,6 +15,8 @@ header {
   gap: 8px;
 }
 h1 { font-size: 22px; margin: 8px 0; }
+.nav { display: flex; gap: 12px; font-size: 14px; }
+.nav a { text-decoration: none; }
 h2 { font-size: 17px; margin: 0 0 10px; }
 h3 { font-size: 15px; margin: 12px 0 6px; }
 .card {
@@ -83,3 +85,11 @@ button.primary { background: #1a9e54; border-color: #1a9e54; }
 .report { border-top: 1px dashed #ddd; margin-top: 10px; }
 .datebar label { font-size: 14px; }
 a { color: #2f6fed; }
+.warn-inline { color: #8a5a00; }
+.flash.warn { background: #fff7e0; border: 1px solid #f0d789; color: #8a5a00; }
+.pos { color: #146c37; font-weight: 600; }   /* 后来补齐 */
+.neg { color: #a12c1f; font-weight: 600; }   /* 后来失去依据 */
+.tag.pos { background: #e6f7ec; color: #146c37; }
+.tag.neg { background: #fdecea; color: #a12c1f; }
+.tag.mut { background: #f0f2f5; color: #555; }
+.empty { color: #8a5a00; }

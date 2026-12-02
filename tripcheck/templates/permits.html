@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>许可清单 · 渣土车次核对</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <h1>许可清单</h1>
+  <nav class="nav">
+    <a href="{{ url_for('index') }}">核对与发布</a>
+    <a href="{{ url_for('permits') }}">许可清单</a>
+    <a href="{{ url_for('verify') }}">查证</a>
+  </nav>
+</header>
+
+{% with msgs = get_flashed_messages(with_categories=true) %}
+  {% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}
+{% endwith %}
+
+<section class="card">
+  <h2>现行许可清单</h2>
+  {% if permit %}
+    <p class="meta">
+      清单 #{{ permit.id }} · 登记于 {{ permit.uploaded_at }} · 来源:{{ permit.source }} ·
+      {{ permit.row_count }} 条许可
+    </p>
+    {% if permit_rows %}
+      <table>
+        <tr><th>证号</th><th>标段</th><th>消纳场</th><th>有效起</th><th>有效止</th></tr>
+        {% for p in permit_rows %}
+        <tr>
+          <td>{{ p.permit_no }}</td><td>{{ p.section }}</td><td>{{ p.site }}</td>
+          <td>{{ p.start }}</td><td>{{ p.end }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+      <p class="hint">有效期含首尾：日报日期落在「有效起～有效止」当天也算有证。</p>
+    {% else %}
+      <p class="warn">已登记的是<b>空清单</b>（只有表头、没有许可行）：当前任何去向都视为无证，查证时会把发报时有证的去向标为「后来失去依据」。</p>
+    {% endif %}
+  {% else %}
+    <p class="hint">尚未登记任何许可清单。发布日报时若仍无清单，日报会记「未留发报依据」，查证页会提示。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>上传 / 整份更换清单</h2>
+  <form method="post" action="{{ url_for('upload_permits') }}" enctype="multipart/form-data" class="upload">
+    <label>CSV 文件 <input type="file" name="file" accept=".csv,.txt"></label>
+    <label>或粘贴文本</label>
+    <textarea name="text" rows="7" placeholder="证号,标段,消纳场,有效起,有效止&#10;P-2026-0001,一标段,东郊消纳场,2026-11-01,2026-12-31"></textarea>
+    <p class="hint">每行：证号、标段、消纳场、有效起、有效止（含首尾）。上传即整份替换现行清单，
+      已发布日报的发报依据不受影响；只有表头也视为已登记的空清单。</p>
+    <button type="submit">整份更换许可清单</button>
+  </form>
+  <form method="post" action="{{ url_for('load_permit_sample') }}" class="inline">
+    <button type="submit" class="secondary">载入许可清单样例</button>
+    <span class="hint">样例配套核对页「样例一」，日期 2026-12-01 可演示覆盖。</span>
+  </form>
+</section>
+
+<section class="card">
+  <h2>清单使用顺序</h2>
+  <ul class="hint">
+    <li>发报时，把<b>当时最新登记的清单</b>固定进日报作为发报依据（快照），此后换清单不改它。</li>
+    <li>查证时，用同一份已发布日报，分别按「发报依据」和「现行清单」判定覆盖。</li>
+    <li>换清单失败、发报失败都不改变上次生效的状态：旧清单 / 旧日报照常可用。</li>
+  </ul>
+</section>
+</body>
+</html>

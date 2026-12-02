@@ -25,6 +25,15 @@ def _normalize(departure_rows, receipt_rows):
     return sections, sites
 
 
+def merge_sections(departure_rows):
+    """按核对规则合并重复标段: 车次累加、去向取并集(排序)。"""
+    sections, _ = _normalize(departure_rows, [])
+    return [
+        {"section": name, "trips": e["trips"], "sites": sorted(e["sites"])}
+        for name, e in sections.items()
+    ]
+
+
 class _Dinic:
     """Dinic 最大流。边用 [to, cap, 反向边下标] 表示, cap 为残量。"""
 

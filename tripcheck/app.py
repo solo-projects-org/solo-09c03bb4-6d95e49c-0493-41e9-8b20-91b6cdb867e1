@@ -1,4 +1,4 @@
-"""Flask 路由:上传/更正两张表、核对、发布日报、样例试跑。"""
+"""Flask 路由:两张表上传/更正、核对、发布日报、许可清单与查证页。"""
 
 import json
 import os
@@ -7,9 +7,10 @@ from datetime import datetime
 from flask import Flask, flash, redirect, render_template, request, url_for
 
 from .db import close_db, get_db, init_db
-from .parsing import ParseError, parse_departures, parse_receipts
-from .reconcile import reconcile
-from .samples import SAMPLES
+from .parsing import ParseError, parse_departures, parse_permits, parse_receipts
+from .permits import verify_report
+from .reconcile import merge_sections, reconcile
+from .samples import PERMIT_SAMPLE, SAMPLES
 
 KIND_LABEL = {"departures": "出场表", "receipts": "收车表"}
 
@@ -44,6 +45,29 @@ def create_app(db_path=None):
             "SELECT * FROM reconciliations WHERE biz_date=? ORDER BY id DESC LIMIT 1",
             (biz_date,),
         ).fetchone()
+
+    def latest_permits(db):
+        return db.execute(
+            "SELECT * FROM permit_lists ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+    def read_text():
+        """读取上传文件或粘贴文本, 返回 (文本, 来源标记); 失败时抛 ParseError。"""
+        f = request.files.get("file")
+        if f and f.filename:
+            raw = f.read()
+            if not raw.strip():
+                raise ParseError("文件为空")
+            for enc in ("utf-8-sig", "gb18030"):  # 兼容 Excel 导出的 GBK CSV
+                try:
+                    text = raw.decode(enc)
+                except UnicodeDecodeError:
+                    continue
+                if not text.strip():
+                    raise ParseError("文件为空")
+                return text, f.filename
+            raise ParseError("文件编码无法识别(请用 UTF-8 或 GBK)")
+        return request.form.get("text", ""), "粘贴"
 
     def run_reconciliation(biz_date):
         """取同一时点的最新两表核对并落库, 返回 (核对ID, 错误信息)。"""
@@ -141,23 +165,11 @@ def create_app(db_path=None):
             flash("日期格式不正确", "error")
             return redirect(url_for("index"))
 
-        f = request.files.get("file")
-        if f and f.filename:
-            raw = f.read()
-            text = None
-            for enc in ("utf-8-sig", "gb18030"):  # 兼容 Excel 导出的 GBK CSV
-                try:
-                    text = raw.decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    continue
-            if text is None:
-                flash("文件编码无法识别(请用 UTF-8 或 GBK)", "error")
-                return redirect(url_for("index", date=biz_date))
-            source = f.filename
-        else:
-            text = request.form.get("text", "")
-            source = "粘贴"
+        try:
+            text, source = read_text()
+        except ParseError as e:
+            flash(f"{KIND_LABEL[kind]}解析失败: {e}", "error")
+            return redirect(url_for("index", date=biz_date))
 
         try:
             rows = parse_departures(text) if kind == "departures" else parse_receipts(text)
@@ -179,6 +191,114 @@ def create_app(db_path=None):
             "ok",
         )
         return redirect(url_for("index", date=biz_date))
+
+    # ---- 许可清单: 整份更换, 与日报/核对解耦 ----
+
+    @app.get("/permits")
+    def permits():
+        db = get_db()
+        current = latest_permits(db)
+        return render_template(
+            "permits.html",
+            permit=current,
+            permit_rows=json.loads(current["payload"]) if current else None,
+            permit_sample=PERMIT_SAMPLE,
+        )
+
+    @app.post("/permits/upload")
+    def upload_permits():
+        try:
+            text, source = read_text()
+            rows = parse_permits(text)
+        except ParseError as e:
+            flash(f"许可清单解析失败: {e}", "error")
+            return _permits_redirect()
+        db = get_db()
+        db.execute(
+            "INSERT INTO permit_lists (uploaded_at, source, row_count, payload)"
+            " VALUES (?,?,?,?)",
+            (now_str(), source, len(rows), json.dumps(rows, ensure_ascii=False)),
+        )
+        db.commit()
+        if rows:
+            flash(
+                f"许可清单已整份更换: {len(rows)}条许可, 已即时生效。"
+                "已发布日报的发报依据保持不变。",
+                "ok",
+            )
+        else:
+            flash("已登记空清单: 仅表头、无许可行, 当前视为任何去向都无证。", "ok")
+        return _permits_redirect()
+
+    def _permits_redirect():
+        """清单可从清单页上传, 也可直接在查证页整份更换; 用完回原页。"""
+        if request.form.get("next") == "verify":
+            biz_date = request.form.get("biz_date", "")
+            if not valid_date(biz_date):
+                biz_date = datetime.now().date().isoformat()
+            return redirect(url_for("verify", date=biz_date))
+        return redirect(url_for("permits"))
+
+    @app.post("/permits/sample")
+    def load_permit_sample():
+        rows = parse_permits(PERMIT_SAMPLE)
+        db = get_db()
+        db.execute(
+            "INSERT INTO permit_lists (uploaded_at, source, row_count, payload)"
+            " VALUES (?,?,?,?)",
+            (now_str(), "样例", len(rows), json.dumps(rows, ensure_ascii=False)),
+        )
+        db.commit()
+        flash(f"已载入许可清单样例: {len(rows)}条许可。", "ok")
+        return redirect(url_for("permits"))
+
+    # ---- 查证页: 按已发布日报 + 两份清单比对 ----
+
+    @app.get("/verify")
+    def verify():
+        biz_date = request.args.get("date") or datetime.now().date().isoformat()
+        if not valid_date(biz_date):
+            flash("日期格式不正确", "error")
+            biz_date = datetime.now().date().isoformat()
+        db = get_db()
+
+        # 查证用"已提交状态"的日报: 取该日已发布成功的那份; 若发布失败另有
+        # 更早的已发布日报, reports 表里未被失败发布覆盖, 即仍取上次生效的日报。
+        report = db.execute(
+            "SELECT * FROM reports WHERE biz_date=?", (biz_date,)
+        ).fetchone()
+        current = latest_permits(db)
+
+        result = None
+        if report is not None:
+            # 同一份已发布日报 + 同一种覆盖判定, 只是清单版本不同:
+            # 发报依据取发布时固定的快照, 现行取此刻最新登记的清单。
+            basis = (
+                json.loads(report["permit_basis"])
+                if report["permit_basis"] is not None else None
+            )
+            current_rows = (
+                json.loads(current["payload"]) if current is not None else None
+            )
+            result = verify_report(
+                json.loads(report["detail"])["sections"],
+                biz_date,
+                basis,
+                current_rows,
+            )
+        report_dates = db.execute(
+            "SELECT biz_date, published_at FROM reports ORDER BY biz_date DESC"
+        ).fetchall()
+        return render_template(
+            "verify.html",
+            date=biz_date,
+            report=report,
+            report_detail=json.loads(report["detail"]) if report else None,
+            result=result,
+            current=current,
+            current_rows=json.loads(current["payload"]) if current else None,
+            report_dates=report_dates,
+        )
 
     @app.post("/reconcile")
     def do_reconcile():
@@ -241,26 +361,51 @@ def create_app(db_path=None):
             return redirect(url_for("index", date=biz_date))
 
         detail = json.loads(recon["detail"])
+        published_at = now_str()
+        # 生效时同时固定"当时已提交"的许可依据(最新已登记清单; 从未登记则留 NULL,
+        # 查证时会提示缺发报依据)。期间换清单不影响已发布日报的这份快照。
+        permits_row = latest_permits(db)
+        sections = merge_sections(json.loads(dep["payload"]))
         report = {
             "biz_date": biz_date,
             "total_out": detail["total_out"],
             "total_in": detail["total_in"],
-            "sections": json.loads(dep["payload"]),
+            "sections": sections,
             "sites": json.loads(rec["payload"]),
             "reconciliation_id": recon["id"],
-            "published_at": now_str(),
+            "published_at": published_at,
+            "permit_list_id": permits_row["id"] if permits_row else None,
+            "permit_basis": json.loads(permits_row["payload"]) if permits_row else None,
         }
         db.execute(
-            "INSERT INTO reports (biz_date, reconciliation_id, published_at, detail)"
-            " VALUES (?,?,?,?)"
+            "INSERT INTO reports"
+            " (biz_date, reconciliation_id, published_at, detail,"
+            "  permit_list_id, permit_basis)"
+            " VALUES (?,?,?,?,?,?)"
             " ON CONFLICT(biz_date) DO UPDATE SET"
             " reconciliation_id=excluded.reconciliation_id,"
-            " published_at=excluded.published_at, detail=excluded.detail",
+            " published_at=excluded.published_at, detail=excluded.detail,"
+            " permit_list_id=excluded.permit_list_id,"
+            " permit_basis=excluded.permit_basis",
             (biz_date, recon["id"], report["published_at"],
-             json.dumps(report, ensure_ascii=False)),
+             json.dumps(report, ensure_ascii=False),
+             report["permit_list_id"],
+             json.dumps(report["permit_basis"], ensure_ascii=False)
+             if permits_row else None),
         )
         db.commit()
-        flash("发布成功, 已替换当日旧日报(如有)", "ok")
+        if permits_row:
+            flash(
+                "发布成功, 已替换当日旧日报(如有), "
+                f"并固定许可依据为清单 #{permits_row['id']}。",
+                "ok",
+            )
+        else:
+            flash(
+                "发布成功, 已替换当日旧日报(如有)。"
+                "当日尚未登记许可清单, 本日报未留发报许可依据, 查证时会提示补齐。",
+                "warn",
+            )
         return redirect(url_for("index", date=biz_date))
 
     return app

@@ -9,6 +9,11 @@
 <body>
 <header>
   <h1>渣土车次核对 · 日报发布</h1>
+  <nav class="nav">
+    <a href="{{ url_for('index', date=date) }}">核对与发布</a>
+    <a href="{{ url_for('permits') }}">许可清单</a>
+    <a href="{{ url_for('verify', date=date) }}">查证</a>
+  </nav>
   <form method="get" action="{{ url_for('index') }}" class="datebar">
     <label>业务日期 <input type="date" name="date" value="{{ date }}"></label>
     <button type="submit">切换日期</button>
@@ -161,8 +166,11 @@
   {% if report %}
     {% set rd = report_detail %}
     <div class="report">
+      <p class="meta"><a href="{{ url_for('verify', date=date) }}">→ 去查证页比对发报依据与现行清单</a></p>
       <h3>已发布日报 · {{ rd.biz_date }}</h3>
-      <p class="meta">发布于 {{ rd.published_at }} · 依据核对 #{{ rd.reconciliation_id }} · 总车次 {{ rd.total_out }}</p>
+      <p class="meta">发布于 {{ rd.published_at }} · 依据核对 #{{ rd.reconciliation_id }} · 总车次 {{ rd.total_out }}
+        {% if rd.permit_list_id %}· 发报许可依据:清单 #{{ rd.permit_list_id }}{% else %}· <span class="warn-inline">未留发报许可依据</span>{% endif %}
+      </p>
       <div class="grid2">
         <table>
           <tr><th>标段</th><th class="num">车次</th><th>许可去向</th></tr>
